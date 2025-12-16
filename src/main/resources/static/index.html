@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Smart Expense Tracker</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { font-family: Arial; background:#f1f1f1; padding:20px; }
+    h1 { text-align:center; }
+    .card { background:white; padding:15px; margin-bottom:15px; border-radius:8px; box-shadow:0 2px 5px rgba(0,0,0,0.1);}
+    .grid { display:flex; gap:20px; flex-wrap:wrap; }
+    .grid .card { flex:1; min-width:280px; }
+    label { display:block; margin-top:10px; }
+    input, select { width:100%; padding:8px; margin-top:5px; }
+    button { margin-top:10px; padding:10px 15px; cursor:pointer; }
+    .badge { padding:5px 8px; border-radius:4px; font-size:12px; color:white; }
+    .green { background:#2ecc71; }
+    .yellow { background:#f1c40f; }
+    .red { background:#e74c3c; }
+    table { width:100%; margin-top:10px; border-collapse: collapse; }
+    th,td { border:1px solid #ddd; padding:8px; }
+    th { background:#eee; }
+  </style>
+</head>
+<body>
+
+<h1>Smart Expense Tracker</h1>
+
+<div class="grid">
+  <div class="card">
+    <h3>Income & Budget Setup</h3>
+    <label>Monthly Income
+      <input id="income" type="number" placeholder="e.g. 50000">
+    </label>
+    <label>Starting Balance
+      <input id="startingBalance" type="number" placeholder="e.g. 15000">
+    </label>
+    <button onclick="saveConfig()">Save</button>
+    <div id="configInfo"></div>
+  </div>
+
+  <div class="card">
+    <h3>Add Expense</h3>
+    <label>Date
+      <input id="expDate" type="date">
+    </label>
+    <label>Description
+      <input id="expDesc" type="text" placeholder="e.g. Starbucks, Rent, Milk">
+    </label>
+    <label>Category Tag
+      <input id="expTag" type="text" placeholder="Food, Travel, Bills">
+    </label>
+    <label>Amount
+      <input id="expAmount" type="number">
+    </label>
+    <label>Budget Type (Optional)
+      <select id="expBudgetType">
+        <option value="">Auto-detect</option>
+        <option value="NEED">Need</option>
+        <option value="WANT">Want</option>
+        <option value="SAVINGS">Savings</option>
+      </select>
+    </label>
+    <button onclick="addExpense()">Add</button>
+    <div id="expMsg"></div>
+  </div>
+</div>
+
+<div class="grid">
+  <div class="card">
+    <h3>50 / 30 / 20 Summary</h3>
+    <div id="ruleSummary"></div>
+  </div>
+  <div class="card">
+    <h3>Savings Status</h3>
+    <div id="savingSummary"></div>
+  </div>
+</div>
+
+<div class="grid">
+  <div class="card">
+    <h3>Spending Pie Chart</h3>
+    <canvas id="pieChart"></canvas>
+  </div>
+  <div class="card">
+    <h3>Recent Expenses</h3>
+    <table>
+      <thead>
+        <tr><th>Date</th><th>Desc</th><th>Tag</th><th>Type</th><th>Amount</th></tr>
+      </thead>
+      <tbody id="expTable"></tbody>
+    </table>
+  </div>
+</div>
+
+<button onclick="resetAll()">Reset Month</button>
+
+<script>
+  const API = '/api';
+  let pieChart;
+
+  function saveConfig() {
+    const income = +document.getElementById('income').value;
+    const startingBalance = +document.getElementById('startingBalance').value;
+
+    fetch(API + '/config', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({monthlyIncome: income, startingBalance})
+    })
+    .then(r => r.json())
+    .then(c => {
+      document.getElementById('configInfo').innerHTML =
+        `Targets → Needs: ₹${c.needsTarget}, Wants: ₹${c.wantsTarget}, Savings: ₹${c.savingsTarget}`;
+      loadSummary();
+    });
+  }
+
+  function addExpense() {
+    const date = document.getElementById('expDate').value;
+    const desc = document.getElementById('expDesc').value;
+    const tag = document.getElementById('expTag').value;
+    const amount = +document.getElementById('expAmount').value;
+    const bt = document.getElementById('expBudgetType').value;
+
+    if (!desc || !amount) {
+      document.getElementById('expMsg').innerHTML = 'Fill description + amount.';
+      return;
+    }
+
+    fetch(API + '/expenses', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({
+        date: date || null,
+        description: desc,
+        categoryTag: tag,
+        amount,
+        budgetType: bt || null
+      })
+    })
+    .then(r => r.json())
+    .then(e => {
+      document.getElementById('expMsg').innerText =
+        `Added: ${e.description} (${e.budgetType}) ₹${e.amount}`;
+      loadSummary();
+    });
+  }
+
+  function loadSummary() {
+    fetch(API + '/summary')
+      .then(r => r.json())
+      .then(s => {
+        if (!s.config || !s.config.monthlyIncome) return;
+
+        const RS = document.getElementById('ruleSummary');
+        RS.innerHTML = renderRule("Needs (50%)", s.totalNeeds, s.config.needsTarget) +
+                       renderRule("Wants (30%)", s.totalWants, s.config.wantsTarget) +
+                       renderRule("Savings (20%)", s.totalSavingsContrib, s.config.savingsTarget);
+
+        const SS = document.getElementById('savingSummary');
+        SS.innerHTML = `
+          Original Target: ₹${s.config.savingsTarget}<br>
+          Depreciated: ₹${s.depreciatedSavings}<br>
+          Remaining Savings Goal: ₹${s.remainingSavingsGoal}<br>
+          Total Spent: ₹${s.totalSpent}<br>
+          Current Funds: ₹${s.currentFunds}
+        `;
+
+        fetch(API + '/expenses')
+          .then(r => r.json())
+          .then(list => {
+            const tbody = document.getElementById('expTable');
+            tbody.innerHTML = '';
+            list.slice().reverse().forEach(e => {
+              tbody.innerHTML += `
+                <tr>
+                  <td>${e.date}</td>
+                  <td>${e.description}</td>
+                  <td>${e.categoryTag || ''}</td>
+                  <td>${e.budgetType}</td>
+                  <td>₹${e.amount}</td>
+                </tr>
+              `;
+            });
+          });
+
+        if (pieChart) pieChart.destroy();
+        const labels = s.categories.map(c => c.tag);
+        const data = s.categories.map(c => c.total);
+        const ctx = document.getElementById('pieChart');
+
+        pieChart = new Chart(ctx, {
+          type: 'pie',
+          data: { labels, datasets: [{ data }] }
+        });
+      });
+  }
+
+  function renderRule(label, spent, target) {
+    let cls = "green";
+    if (spent > target) cls = "red";
+    else if (spent > target * 0.8) cls = "yellow";
+
+    return `${label}: ₹${spent} / ₹${target} <span class="badge ${cls}">${Math.round(spent/target*100)}%</span><br>`;
+  }
+
+  function resetAll() {
+    fetch(API + '/reset', {method:'DELETE'}).then(() => loadSummary());
+  }
+
+  window.onload = () => {
+    document.getElementById('expDate').valueAsDate = new Date();
+    loadSummary();
+  }
+</script>
+
+</body>
+</html>
